@@ -1,0 +1,640 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Image to Text — OCR Tool</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Syne:wght@400;600;700;800&family=DM+Sans:ital,opsz,wght@0,9..40,300;0,9..40,400;0,9..40,500;1,9..40,300&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+
+  <style>
+    :root {
+      --ink:     #0d0d0d;
+      --paper:   #f5f2ec;
+      --accent:  #e85d26;
+      --accent2: #2651e8;
+      --card:    #ffffff;
+      --border:  #d6d0c4;
+      --muted:   #7a7468;
+      --success: #1a9e5f;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html { scroll-behavior: smooth; }
+
+    body {
+      font-family: 'DM Sans', sans-serif;
+      background-color: var(--paper);
+      color: var(--ink);
+      min-height: 100vh;
+      background-image:
+        radial-gradient(ellipse 80% 60% at 10% 0%, rgba(232,93,38,.08) 0%, transparent 60%),
+        radial-gradient(ellipse 60% 50% at 90% 100%, rgba(38,81,232,.07) 0%, transparent 55%);
+    }
+
+    /* ── Grain texture overlay ── */
+    body::before {
+      content: '';
+      position: fixed; inset: 0;
+      background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noise)' opacity='0.04'/%3E%3C/svg%3E");
+      pointer-events: none;
+      z-index: 0;
+      opacity: .5;
+    }
+
+    /* ── Typography ── */
+    .font-display { font-family: 'Syne', sans-serif; }
+
+    /* ── Upload Zone ── */
+    #drop-zone {
+      border: 2px dashed var(--border);
+      transition: border-color .2s, background-color .2s, transform .15s;
+    }
+    #drop-zone.drag-over {
+      border-color: var(--accent);
+      background-color: rgba(232,93,38,.04);
+      transform: scale(1.005);
+    }
+    #drop-zone:hover { border-color: var(--accent); }
+
+    /* ── Progress bar ── */
+    #progress-bar {
+      height: 3px;
+      background: linear-gradient(90deg, var(--accent), var(--accent2));
+      transition: width .3s ease;
+      border-radius: 99px;
+    }
+
+    /* ── Copy button feedback ── */
+    #copy-btn.copied {
+      background-color: var(--success) !important;
+      color: #fff !important;
+      border-color: var(--success) !important;
+    }
+
+    /* ── Spinner ── */
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .spinner {
+      width: 20px; height: 20px;
+      border: 2.5px solid rgba(232,93,38,.25);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin .75s linear infinite;
+    }
+
+    /* ── Fade in result ── */
+    @keyframes fadeUp {
+      from { opacity: 0; transform: translateY(12px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+    .fade-up { animation: fadeUp .4s cubic-bezier(.16,1,.3,1) forwards; }
+
+    /* ── Scrollbar ── */
+    #result-text::-webkit-scrollbar { width: 6px; }
+    #result-text::-webkit-scrollbar-track { background: transparent; }
+    #result-text::-webkit-scrollbar-thumb {
+      background: var(--border);
+      border-radius: 99px;
+    }
+
+    /* ── Thumbnail ── */
+    #thumb-wrap { transition: opacity .3s; }
+
+    /* ── Badge ── */
+    .lang-badge {
+      cursor: pointer;
+      transition: background .15s, color .15s;
+      user-select: none;
+    }
+    .lang-badge.active {
+      background-color: var(--accent);
+      color: #fff;
+      border-color: var(--accent);
+    }
+    .lang-badge:not(.active):hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    /* ── Decorative corner marks ── */
+    .corner-mark {
+      position: absolute;
+      width: 12px; height: 12px;
+      border-color: var(--accent);
+      border-style: solid;
+    }
+    .corner-mark.tl { top: -1px; left: -1px; border-width: 2px 0 0 2px; }
+    .corner-mark.tr { top: -1px; right: -1px; border-width: 2px 2px 0 0; }
+    .corner-mark.bl { bottom: -1px; left: -1px; border-width: 0 0 2px 2px; }
+    .corner-mark.br { bottom: -1px; right: -1px; border-width: 0 2px 2px 0; }
+  </style>
+</head>
+
+<body class="relative">
+
+  <!-- ═══════════════ HEADER ═══════════════ -->
+  <header class="relative z-10 flex items-center justify-between px-6 py-5 md:px-12">
+    <div class="flex items-center gap-3">
+      <!-- Logo mark -->
+      <div class="w-8 h-8 rounded-lg flex items-center justify-center" style="background:var(--accent)">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+          <rect x="1" y="1" width="6" height="8" rx="1" fill="white" opacity=".9"/>
+          <rect x="9" y="1" width="6" height="5" rx="1" fill="white" opacity=".6"/>
+          <rect x="1" y="11" width="14" height="2" rx="1" fill="white" opacity=".4"/>
+          <rect x="1" y="14" width="9"  height="1" rx=".5" fill="white" opacity=".4"/>
+        </svg>
+      </div>
+    </div>
+    <a href="#" class="text-sm font-medium" style="color:var(--muted)">Trích xuất văn bản từ hình ảnh</a>
+  </header>
+
+  <!-- ═══════════════ HERO ═══════════════ -->
+  <main class="relative z-10 max-w-5xl mx-auto px-6 md:px-12 pb-24">
+
+    <!-- Title block -->
+    <div class="mt-10 mb-12">
+      <p class="text-sm font-medium uppercase tracking-widest mb-3" style="color:var(--accent);letter-spacing:.12em">OCR — Nhận dạng ký tự quang học</p>
+    </div>
+
+    <!-- ─── Two-column grid ─── -->
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+
+      <!-- ── LEFT: Upload + Image preview ── -->
+      <div class="flex flex-col gap-4">
+
+        <!-- Language selector -->
+        <div>
+          <p class="text-xs font-medium uppercase tracking-widest mb-2" style="color:var(--muted)">Ngôn ngữ nhận dạng</p>
+          <div class="flex flex-wrap gap-2" id="lang-selector">
+            <button data-lang="vie" class="lang-badge active text-xs font-medium px-3 py-1 rounded-full border" style="border-color:var(--border)">Tiếng Việt</button>
+            <button data-lang="eng" class="lang-badge text-xs font-medium px-3 py-1 rounded-full border" style="border-color:var(--border);color:var(--muted)">English</button>
+            <button data-lang="chi_sim" class="lang-badge text-xs font-medium px-3 py-1 rounded-full border" style="border-color:var(--border);color:var(--muted)">中文</button>
+            <button data-lang="jpn" class="lang-badge text-xs font-medium px-3 py-1 rounded-full border" style="border-color:var(--border);color:var(--muted)">日本語</button>
+            <button data-lang="kor" class="lang-badge text-xs font-medium px-3 py-1 rounded-full border" style="border-color:var(--border);color:var(--muted)">한국어</button>
+          </div>
+        </div>
+
+        <!-- Drop zone -->
+        <div
+          id="drop-zone"
+          class="relative rounded-2xl flex flex-col items-center justify-center text-center cursor-pointer select-none overflow-hidden"
+          style="background:var(--card); min-height: 300px;"
+          onclick="document.getElementById('file-input').click()"
+        >
+          <!-- Corner marks -->
+          <span class="corner-mark tl"></span>
+          <span class="corner-mark tr"></span>
+          <span class="corner-mark bl"></span>
+          <span class="corner-mark br"></span>
+
+          <!-- Thumbnail (hidden until image loaded) -->
+          <div id="thumb-wrap" class="absolute inset-0 opacity-0 pointer-events-none">
+            <img id="thumb" class="w-full h-full object-contain" src="" alt="Preview" />
+            <div class="absolute inset-0" style="background:linear-gradient(to top, rgba(255,255,255,.85) 0%, transparent 50%)"></div>
+          </div>
+
+          <!-- Default prompt -->
+          <div id="drop-prompt" class="flex flex-col items-center gap-4 p-8 relative z-10">
+            <div class="w-16 h-16 rounded-2xl flex items-center justify-center" style="background:rgba(232,93,38,.08)">
+              <svg width="32" height="32" viewBox="0 0 32 32" fill="none">
+                <rect x="3" y="5" width="26" height="22" rx="3" stroke="var(--accent)" stroke-width="2"/>
+                <circle cx="21" cy="12" r="3" stroke="var(--accent)" stroke-width="1.5"/>
+                <path d="M3 22l7-7 5 5 4-4 10 8" stroke="var(--accent)" stroke-width="1.5" stroke-linejoin="round"/>
+                <path d="M16 5v-3m0 0l-3 3m3-3l3 3" stroke="var(--accent)" stroke-width="1.5" stroke-linecap="round"/>
+              </svg>
+            </div>
+            <div>
+              <p class="font-display font-semibold text-base">Kéo &amp; thả ảnh vào đây</p>
+              <p class="text-sm mt-1" style="color:var(--muted)">hoặc click để chọn file</p>
+              <p class="text-xs mt-2 px-4 py-1.5 rounded-full inline-block" style="background:rgba(0,0,0,.04);color:var(--muted)">PNG · JPG · JPEG · WEBP · BMP · GIF</p>
+            </div>
+          </div>
+
+          <!-- After image loaded: change image label -->
+          <div id="change-label" class="hidden absolute bottom-4 z-20">
+            <span class="text-xs font-medium px-3 py-1.5 rounded-full" style="background:rgba(255,255,255,.9);color:var(--accent);border:1px solid var(--border)">
+              Click để đổi ảnh
+            </span>
+          </div>
+        </div>
+
+        <input type="file" id="file-input" accept="image/*" class="hidden" />
+
+        <!-- Action buttons row -->
+        <div class="flex gap-2">
+
+        <!-- Reset button -->
+        <button
+          id="reset-btn"
+          disabled
+          class="flex items-center justify-center gap-1.5 font-medium text-sm rounded-xl py-3.5 px-4 transition-all border disabled:opacity-30 disabled:cursor-not-allowed"
+          style="border-color:var(--border);color:var(--muted);background:transparent"
+          title="Đặt lại"
+        >
+          <svg width="15" height="15" viewBox="0 0 15 15" fill="none">
+            <path d="M2 7.5a5.5 5.5 0 1 0 1.1-3.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            <path d="M2 3.5V7.5H6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          Reset
+        </button>
+
+        <!-- Action button -->
+        <button
+          id="extract-btn"
+          disabled
+          class="flex-1 flex items-center justify-center gap-2 font-display font-semibold text-base rounded-xl py-3.5 transition-all"
+          style="background:var(--ink);color:#fff;opacity:.3;cursor:not-allowed;letter-spacing:-.01em"
+        >
+          <svg id="btn-icon" width="18" height="18" viewBox="0 0 18 18" fill="none">
+            <path d="M9 2v5m0 0l-2-2m2 2l2-2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+            <rect x="2" y="10" width="14" height="6" rx="2" stroke="currentColor" stroke-width="1.7"/>
+            <path d="M5 13h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          </svg>
+          <span id="btn-label">Trích xuất văn bản</span>
+        </button>
+
+        </div><!-- /Action buttons row -->
+
+        <!-- Progress -->
+        <div id="progress-wrap" class="hidden flex flex-col gap-2">
+          <div class="flex items-center justify-between text-xs" style="color:var(--muted)">
+            <div class="flex items-center gap-2">
+              <div class="spinner"></div>
+              <span id="progress-msg">Đang xử lý...</span>
+            </div>
+            <span id="progress-pct" class="font-medium font-display">0%</span>
+          </div>
+          <div class="w-full rounded-full" style="background:var(--border);height:3px">
+            <div id="progress-bar" style="width:0%"></div>
+          </div>
+        </div>
+
+      </div><!-- /LEFT -->
+
+      <!-- ── RIGHT: Result ── -->
+      <div class="flex flex-col gap-4">
+
+        <!-- Result card -->
+        <div
+          id="result-card"
+          class="relative rounded-2xl flex flex-col overflow-hidden"
+          style="background:var(--card);border:1.5px solid var(--border);min-height:390px;flex:1"
+        >
+          <!-- Toolbar -->
+          <div class="flex items-center justify-between px-5 py-3.5 border-b" style="border-color:var(--border)">
+            <div class="flex items-center gap-2">
+              <div class="w-2.5 h-2.5 rounded-full" style="background:#f5c244"></div>
+              <div class="w-2.5 h-2.5 rounded-full" style="background:#52c41a"></div>
+              <div class="w-2.5 h-2.5 rounded-full" style="background:var(--border)"></div>
+              <span class="ml-2 text-xs font-medium" style="color:var(--muted)">Kết quả</span>
+            </div>
+            <div class="flex items-center gap-2">
+              <!-- Word count -->
+              <span id="word-count" class="text-xs" style="color:var(--muted)"></span>
+              <!-- Copy button -->
+              <button
+                id="copy-btn"
+                disabled
+                class="text-xs font-medium px-3 py-1.5 rounded-lg border transition-all disabled:opacity-30 disabled:cursor-not-allowed"
+                style="border-color:var(--border);color:var(--muted)"
+                title="Sao chép văn bản"
+              >
+                <span id="copy-label">Sao chép</span>
+              </button>
+              <!-- Download button -->
+              <button
+                id="dl-btn"
+                disabled
+                class="text-xs font-medium px-3 py-1.5 rounded-lg border transition-all disabled:opacity-30 disabled:cursor-not-allowed"
+                style="border-color:var(--border);color:var(--muted)"
+                title="Tải về file .txt"
+              >
+                Tải về .txt
+              </button>
+            </div>
+          </div>
+
+          <!-- Empty state -->
+          <div id="empty-state" class="flex-1 flex flex-col items-center justify-center p-8 text-center">
+            <div class="w-14 h-14 rounded-2xl flex items-center justify-center mb-4" style="background:rgba(0,0,0,.04)">
+              <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
+                <rect x="4" y="4" width="20" height="20" rx="3" stroke="var(--border)" stroke-width="1.8"/>
+                <path d="M8 10h12M8 14h8M8 18h5" stroke="var(--border)" stroke-width="1.5" stroke-linecap="round"/>
+              </svg>
+            </div>
+            <p class="text-sm font-medium" style="color:var(--muted)">Văn bản sẽ xuất hiện ở đây</p>
+            <p class="text-xs mt-1" style="color:var(--border)">Tải ảnh lên và nhấn Trích xuất</p>
+          </div>
+
+          <!-- Result text -->
+          <textarea
+            id="result-text"
+            class="hidden flex-1 w-full resize-none p-5 text-sm leading-relaxed focus:outline-none"
+            style="background:transparent;color:var(--ink);font-family:'DM Sans',sans-serif;min-height:330px"
+            placeholder="Văn bản trích xuất sẽ hiện ở đây..."
+            spellcheck="false"
+          ></textarea>
+
+          <!-- Error state -->
+          <div id="error-state" class="hidden flex-1 flex flex-col items-center justify-center p-8 text-center">
+            <div class="w-14 h-14 rounded-2xl flex items-center justify-center mb-4" style="background:rgba(232,93,38,.08)">
+              <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
+                <circle cx="14" cy="14" r="10" stroke="var(--accent)" stroke-width="1.8"/>
+                <path d="M14 9v6" stroke="var(--accent)" stroke-width="2" stroke-linecap="round"/>
+                <circle cx="14" cy="19" r="1" fill="var(--accent)"/>
+              </svg>
+            </div>
+            <p class="text-sm font-semibold" style="color:var(--accent)" id="error-msg">Có lỗi xảy ra</p>
+            <p class="text-xs mt-1" style="color:var(--muted)">Vui lòng thử lại với ảnh khác</p>
+          </div>
+
+        </div><!-- /result-card -->
+
+        <!-- Info chips -->
+        <div id="info-chips" class="hidden flex flex-wrap gap-2 fade-up">
+          <span id="chip-lang" class="text-xs px-3 py-1 rounded-full" style="background:rgba(232,93,38,.1);color:var(--accent)"></span>
+          <span id="chip-chars" class="text-xs px-3 py-1 rounded-full" style="background:rgba(0,0,0,.05);color:var(--muted)"></span>
+          <span id="chip-conf" class="text-xs px-3 py-1 rounded-full" style="background:rgba(0,0,0,.05);color:var(--muted)"></span>
+          <span id="chip-time" class="text-xs px-3 py-1 rounded-full" style="background:rgba(0,0,0,.05);color:var(--muted)"></span>
+        </div>
+
+      </div><!-- /RIGHT -->
+
+    </div><!-- /grid -->
+
+    <!-- ── Footer note ── -->
+    <p class="mt-14 text-xs text-center" style="color:var(--border)">
+      Powered by <strong style="color:var(--muted)">Tesseract.js</strong> · Xử lý hoàn toàn trên trình duyệt · Không có dữ liệu nào được gửi lên server
+    </p>
+
+  </main>
+
+  <!-- ═══════════════ SCRIPT ═══════════════ -->
+  <script>
+  (() => {
+    /* ── State ── */
+    let currentFile  = null;
+    let selectedLang = 'vie';
+    let startTime    = 0;
+
+    /* ── DOM refs ── */
+    const dropZone     = document.getElementById('drop-zone');
+    const fileInput    = document.getElementById('file-input');
+    const dropPrompt   = document.getElementById('drop-prompt');
+    const changeLabel  = document.getElementById('change-label');
+    const thumbWrap    = document.getElementById('thumb-wrap');
+    const thumb        = document.getElementById('thumb');
+    const extractBtn   = document.getElementById('extract-btn');
+    const btnLabel     = document.getElementById('btn-label');
+    const btnIcon      = document.getElementById('btn-icon');
+    const progressWrap = document.getElementById('progress-wrap');
+    const progressBar  = document.getElementById('progress-bar');
+    const progressMsg  = document.getElementById('progress-msg');
+    const progressPct  = document.getElementById('progress-pct');
+    const emptyState   = document.getElementById('empty-state');
+    const resultText   = document.getElementById('result-text');
+    const errorState   = document.getElementById('error-state');
+    const errorMsg     = document.getElementById('error-msg');
+    const copyBtn      = document.getElementById('copy-btn');
+    const copyLabel    = document.getElementById('copy-label');
+    const resetBtn      = document.getElementById('reset-btn');
+    const dlBtn        = document.getElementById('dl-btn');
+    const wordCount    = document.getElementById('word-count');
+    const infoChips    = document.getElementById('info-chips');
+    const chipLang     = document.getElementById('chip-lang');
+    const chipChars    = document.getElementById('chip-chars');
+    const chipConf     = document.getElementById('chip-conf');
+    const chipTime     = document.getElementById('chip-time');
+
+    /* ── Language badge toggle ── */
+    document.querySelectorAll('.lang-badge').forEach(btn => {
+      btn.addEventListener('click', e => {
+        e.stopPropagation();
+        document.querySelectorAll('.lang-badge').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        selectedLang = btn.dataset.lang;
+      });
+    });
+
+    /* ── Drag & drop events ── */
+    dropZone.addEventListener('dragover', e => {
+      e.preventDefault();
+      dropZone.classList.add('drag-over');
+    });
+    dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-over'));
+    dropZone.addEventListener('drop', e => {
+      e.preventDefault();
+      dropZone.classList.remove('drag-over');
+      const files = e.dataTransfer.files;
+      if (files[0] && files[0].type.startsWith('image/')) loadFile(files[0]);
+    });
+
+    fileInput.addEventListener('change', () => {
+      if (fileInput.files[0]) loadFile(fileInput.files[0]);
+    });
+
+    /* ── Load file → show preview ── */
+    function loadFile(file) {
+      currentFile = file;
+      const url = URL.createObjectURL(file);
+      thumb.src = url;
+      thumbWrap.style.opacity = '1';
+      thumbWrap.style.pointerEvents = 'auto';
+      dropPrompt.style.opacity = '0';
+      changeLabel.classList.remove('hidden');
+      enableExtractBtn();
+      resetResult();
+      // show reset btn
+      resetBtn.disabled = false;
+    }
+
+    /* ── Full reset to initial state ── */
+    function fullReset() {
+      currentFile = null;
+      thumb.src = '';
+      thumbWrap.style.opacity = '0';
+      thumbWrap.style.pointerEvents = 'none';
+      dropPrompt.style.opacity = '1';
+      changeLabel.classList.add('hidden');
+      fileInput.value = '';
+      resetResult();
+      // disable extract btn
+      extractBtn.disabled = true;
+      extractBtn.style.opacity = '.3';
+      extractBtn.style.cursor = 'not-allowed';
+      extractBtn.style.background = 'var(--ink)';
+      btnLabel.textContent = 'Trích xuất văn bản';
+      // hide reset btn
+      resetBtn.disabled = true;
+      progressWrap.classList.add('hidden');
+    }
+
+    resetBtn.addEventListener('click', fullReset);
+
+    function enableExtractBtn() {
+      extractBtn.disabled = false;
+      extractBtn.style.opacity = '1';
+      extractBtn.style.cursor = 'pointer';
+      extractBtn.style.background = 'var(--accent)';
+    }
+
+    function disableExtractBtn(label) {
+      extractBtn.disabled = true;
+      extractBtn.style.opacity = '1';
+      extractBtn.style.cursor = 'not-allowed';
+      extractBtn.style.background = 'var(--ink)';
+      btnLabel.textContent = label || 'Đang xử lý...';
+    }
+
+    /* ── Reset result pane ── */
+    function resetResult() {
+      emptyState.classList.remove('hidden');
+      resultText.classList.add('hidden');
+      errorState.classList.add('hidden');
+      infoChips.classList.add('hidden');
+      resultText.value = '';
+      wordCount.textContent = '';
+      copyBtn.disabled = true;
+      dlBtn.disabled = true;
+    }
+
+    /* ── Extract button click ── */
+    extractBtn.addEventListener('click', async () => {
+      if (!currentFile) return;
+      await runOCR(currentFile);
+    });
+
+    /* ── OCR pipeline ── */
+    async function runOCR(file) {
+      startTime = Date.now();
+      disableExtractBtn('Đang nhận dạng...');
+      progressWrap.classList.remove('hidden');
+      resetResult();
+
+      try {
+        const worker = await Tesseract.createWorker(selectedLang, 1, {
+          logger: m => onProgress(m),
+        });
+
+        const { data } = await worker.recognize(file);
+        await worker.terminate();
+
+        const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
+        showResult(data, elapsed);
+
+      } catch (err) {
+        showError(err.message || 'Lỗi không xác định');
+      } finally {
+        progressWrap.classList.add('hidden');
+        enableExtractBtn();
+        btnLabel.textContent = 'Trích xuất lại';
+      }
+    }
+
+    /* ── Progress handler ── */
+    function onProgress({ status, progress }) {
+      const pct = Math.round((progress || 0) * 100);
+      progressBar.style.width = pct + '%';
+      progressPct.textContent = pct + '%';
+
+      const msgs = {
+        'loading tesseract core':    'Đang tải Tesseract...',
+        'initializing tesseract':    'Đang khởi tạo...',
+        'loading language traineddata': 'Tải dữ liệu ngôn ngữ...',
+        'initializing api':          'Khởi tạo API...',
+        'recognizing text':          'Nhận dạng văn bản...',
+      };
+      progressMsg.textContent = msgs[status] || (status ? status : 'Đang xử lý...');
+    }
+
+    /* ── Show result ── */
+    function showResult(data, elapsed) {
+      const text = (data.text || '').trim();
+
+      if (!text) {
+        showError('Không tìm thấy văn bản trong ảnh này');
+        return;
+      }
+
+      emptyState.classList.add('hidden');
+      errorState.classList.add('hidden');
+      resultText.classList.remove('hidden');
+      resultText.classList.add('fade-up');
+      resultText.value = text;
+
+      const words = text.split(/\s+/).filter(Boolean).length;
+      wordCount.textContent = words + ' từ';
+
+      copyBtn.disabled = false;
+      dlBtn.disabled = false;
+
+      /* Info chips */
+      const langNames = { vie:'Tiếng Việt', eng:'English', chi_sim:'中文', jpn:'日本語', kor:'한국어' };
+      chipLang.textContent  = '🌐 ' + (langNames[selectedLang] || selectedLang);
+      chipChars.textContent = text.replace(/\s/g,'').length + ' ký tự';
+      chipConf.textContent  = 'Độ tin cậy: ' + (data.confidence || 0).toFixed(0) + '%';
+      chipTime.textContent  = '⏱ ' + elapsed + 's';
+      infoChips.classList.remove('hidden');
+      infoChips.style.animation = 'none';
+      void infoChips.offsetWidth;
+      infoChips.style.animation = '';
+    }
+
+    /* ── Show error ── */
+    function showError(msg) {
+      emptyState.classList.add('hidden');
+      resultText.classList.add('hidden');
+      errorState.classList.remove('hidden');
+      errorMsg.textContent = msg;
+      enableExtractBtn();
+    }
+
+    /* ── Copy to clipboard ── */
+    copyBtn.addEventListener('click', async () => {
+      const text = resultText.value;
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        copyBtn.classList.add('copied');
+        copyLabel.textContent = '✓ Đã sao chép';
+        setTimeout(() => {
+          copyBtn.classList.remove('copied');
+          copyLabel.textContent = 'Sao chép';
+        }, 2000);
+      } catch {
+        copyBtn.style.borderColor = 'var(--accent)';
+        copyLabel.textContent = 'Thử lại';
+      }
+    });
+
+    /* ── Download .txt ── */
+    dlBtn.addEventListener('click', () => {
+      const text = resultText.value;
+      if (!text) return;
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+      a.download = 'extracted-text.txt';
+      a.click();
+    });
+
+    /* ── Paste image from clipboard (Ctrl+V) ── */
+    document.addEventListener('paste', e => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of items) {
+        if (item.type.startsWith('image/')) {
+          const file = item.getAsFile();
+          if (file) loadFile(file);
+          break;
+        }
+      }
+    });
+
+  })();
+  </script>
+</body>
+</html>
